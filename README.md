@@ -2,6 +2,8 @@
 
 Finance, invoicing, CRM, pipeline, and inventory — in one self-contained HTML file. No backend, no server, no account. Open the file, it runs entirely in your own browser.
 
+Live demo: [foreman-os.ca](https://foreman-os.ca/) · Follow progress: [@foremanos.bsky.social](https://bsky.app/profile/foremanos.bsky.social)
+
 ## What's in this repo
 
 | File | What it is |
