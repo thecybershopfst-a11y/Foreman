@@ -88,6 +88,10 @@
   form.inline-form .row{display:grid;gap:10px;}
   .field label{display:block;font-size:.76rem;font-weight:600;margin-bottom:4px;}
   input,select,textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:.85rem;font-family:var(--sans);background:#fff;}
+  /* Status/stage selects inside narrow table cells or cards can otherwise
+     collapse to a sliver (width:100% of an unconstrained auto-layout column
+     resolves tiny) and clip their own selected text, e.g. "active" -> "ac". */
+  table select, .deal-card select{width:auto;min-width:98px;}
   textarea{resize:vertical;min-height:60px;}
   .btn{all:unset;cursor:pointer;padding:9px 16px;border-radius:6px;font-size:.82rem;font-weight:600;}
   .btn.primary{background:var(--amber);color:#fff;}
@@ -612,9 +616,10 @@ function renderDashboard(panel){
     <div class="grid cols-${Math.min(goals.length,3)}" style="margin-bottom:24px;">
       ${goals.map(g=>{
         const pct = g.goal>0 ? Math.min(100, Math.round((g.current/g.goal)*100)) : 0;
+        const fmtSigned = (n)=> n<0 ? `-${g.unit}${Math.abs(n).toLocaleString()}` : `${g.unit}${n.toLocaleString()}`;
         return `<div class="card">
           <div class="k">${g.label}</div>
-          <div class="v">${g.unit}${g.current.toLocaleString()} <span style="font-size:.85rem;color:var(--text-dim);font-family:var(--sans);font-weight:500;">of ${g.unit}${g.goal.toLocaleString()}</span></div>
+          <div class="v">${fmtSigned(g.current)} <span style="font-size:.85rem;color:var(--text-dim);font-family:var(--sans);font-weight:500;">of ${fmtSigned(g.goal)}</span></div>
           <div style="background:var(--line);border-radius:4px;height:6px;margin-top:8px;overflow:hidden;"><div style="background:${pct>=100?'var(--teal)':'var(--amber)'};height:100%;width:${pct}%;"></div></div>
         </div>`;
       }).join("")}
@@ -764,7 +769,7 @@ function renderSetup(panel){
       <div class="field"><label>Location</label><input id="s_location" value="${escapeHtml(b.location)}"></div>
       <div class="field"><label>Website</label><input id="s_website" value="${escapeHtml(b.website)}"></div>
       <div class="field"><label>Phone</label><input id="s_phone" value="${escapeHtml(b.phone)}"></div>
-      <div class="field"><label>Email</label><input id="s_email" value="${escapeHtml(b.email)}"></div>
+      <div class="field"><label>Email</label><input id="s_email" type="email" value="${escapeHtml(b.email)}"></div>
       <div class="field"><label>Hours</label><input id="s_hours" value="${escapeHtml(b.hours)}"></div>
       <div class="field"><label>Employees</label><input id="s_employees" value="${escapeHtml(b.employees)}"></div>
     </div>
@@ -1093,7 +1098,16 @@ function renderInvoiceDetail(panel, inv){
   });
   document.getElementById("invStatusSelect").onchange = (e)=>{
     inv.status = e.target.value;
-    logAudit("Invoices", `${inv.customer}'s invoice marked ${e.target.value}`);
+    if(inv.status==="Paid" && !inv.financeLogged && invoiceTotal(inv)>0){
+      state.finance.transactions.push({
+        id:uid(), type:"income", category:"Invoice payment", amount:invoiceTotal(inv),
+        date:new Date().toISOString().slice(0,10), notes:`Invoice paid: ${inv.customer}`
+      });
+      inv.financeLogged = true;
+      logAudit("Invoices", `${inv.customer}'s invoice marked Paid and logged to Finance (${money(invoiceTotal(inv))})`);
+    } else {
+      logAudit("Invoices", `${inv.customer}'s invoice marked ${e.target.value}`);
+    }
     saveState(); runAutomations(); renderInvoices(panel);
   };
   document.getElementById("invClose").onclick = ()=>{ activeInvoiceId = null; renderInvoices(panel); };
@@ -1123,7 +1137,7 @@ function renderCrm(panel){
         </div>
       </div>
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
-        <div class="field"><label>Email</label><input id="c_email"></div>
+        <div class="field"><label>Email</label><input id="c_email" type="email" placeholder="name@example.com"></div>
         <div class="field"><label>Phone</label><input id="c_phone"></div>
         <div class="field"><label>Follow up on</label><input id="c_followup" type="date"></div>
       </div>
@@ -1201,6 +1215,7 @@ function renderPipeline(panel){
         <select data-move="${d.id}">
           ${STAGES.concat("Lost").map(s=>`<option ${s===d.stage?"selected":""}>${s}</option>`).join("")}
         </select>
+        <button class="btn ghost small" data-delDeal="${d.id}" style="margin-top:6px;">Remove</button>
       </div>`).join("") : `<div style="color:var(--text-dim);font-size:.76rem;">No deals</div>`);
     board.appendChild(col);
   });
@@ -1219,8 +1234,23 @@ function renderPipeline(panel){
   const lost = state.pipeline.filter(d=>d.stage==="Lost");
   document.getElementById("lostList").innerHTML = lost.length ? `
     <h4 style="font-size:.76rem;color:var(--text-dim);text-transform:uppercase;">Lost (${lost.length})</h4>
-    <table><tbody>${lost.map(d=>`<tr><td>${escapeHtml(d.name)}</td><td style="text-align:right;color:var(--text-dim);">${money(d.value)}</td></tr>`).join("")}</tbody></table>
+    <table><tbody>${lost.map(d=>`<tr><td>${escapeHtml(d.name)}</td><td style="text-align:right;color:var(--text-dim);">${money(d.value)}</td><td style="text-align:right;"><button class="btn ghost small" data-delDeal="${d.id}">Remove</button></td></tr>`).join("")}</tbody></table>
   ` : "";
+
+  panel.querySelectorAll("[data-delDeal]").forEach(b=>{
+    b.onclick = ()=>{
+      if(b.dataset.armed){
+        const d = state.pipeline.find(x=>x.id===b.dataset.delDeal);
+        state.pipeline = state.pipeline.filter(x=>x.id!==b.dataset.delDeal);
+        if(d) logAudit("Pipeline", `Removed deal: ${d.name}`);
+        saveState(); renderPipeline(panel);
+      } else {
+        b.dataset.armed = "1";
+        b.textContent = "Confirm remove?";
+        setTimeout(()=>{ if(b.dataset.armed){ delete b.dataset.armed; b.textContent = "Remove"; } }, 4000);
+      }
+    };
+  });
 
   const exportPipeBtn = document.getElementById("exportPipe");
   if(exportPipeBtn) exportPipeBtn.onclick = ()=>{
@@ -1769,8 +1799,21 @@ function renderInventory(panel){
 }
 
 /* ========================= RECURRING REVENUE ========================= */
+// A date typed or pasted in wrong (extra digits, wrong segment) must never
+// silently become something like year 112520 and then get used in date math.
+// Anything outside a sane human date range is rejected rather than "fixed up".
+function isSaneDateStr(s){
+  if(!s || typeof s!=="string") return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if(!m) return false;
+  const year = Number(m[1]);
+  if(year<1970 || year>2100) return false;
+  const d = new Date(s+"T00:00:00");
+  return !isNaN(d.getTime()) && d.toISOString().slice(0,10)===s;
+}
 function addInterval(dateStr, freq){
-  const d = new Date(dateStr);
+  if(!isSaneDateStr(dateStr)) dateStr = new Date().toISOString().slice(0,10);
+  const d = new Date(dateStr+"T00:00:00");
   if(freq==="weekly") d.setDate(d.getDate()+7);
   else if(freq==="yearly") d.setFullYear(d.getFullYear()+1);
   else d.setMonth(d.getMonth()+1);
@@ -1842,6 +1885,10 @@ function renderRecurring(panel){
     const amount = parseFloat(val("rc_amount"));
     const nextDate = val("rc_next");
     if(!customer || !amount || !nextDate) return;
+    if(!isSaneDateStr(nextDate)){
+      flashSaved("That next billing date doesn't look right — please re-pick it.");
+      return;
+    }
     state.recurring.push({id:uid(), customer, amount, frequency:document.getElementById("rc_freq").value, nextDate, status:"active"});
     logAudit("Recurring Revenue", `Added recurring revenue: ${customer} (${money(amount)}/${document.getElementById("rc_freq").value})`);
     saveState(); runAutomations(); renderRecurring(panel);
@@ -1856,7 +1903,12 @@ function renderRecurring(panel){
     b.onclick = ()=>{
       const r = state.recurring.find(x=>x.id===b.dataset.advance);
       if(!r) return;
-      logAudit("Recurring Revenue", `Billed ${r.customer} for ${money(r.amount)}, advanced to next ${r.frequency} cycle`);
+      const billedOn = isSaneDateStr(r.nextDate) ? r.nextDate : new Date().toISOString().slice(0,10);
+      state.finance.transactions.push({
+        id:uid(), type:"income", category:"Recurring revenue", amount:Number(r.amount)||0,
+        date:billedOn, notes:`Recurring billing: ${r.customer} (${r.frequency})`
+      });
+      logAudit("Recurring Revenue", `Billed ${r.customer} for ${money(r.amount)}, logged to Finance, advanced to next ${r.frequency} cycle`);
       r.nextDate = addInterval(r.nextDate, r.frequency);
       saveState(); renderRecurring(panel);
     };
@@ -1970,10 +2022,17 @@ function renderPayroll(panel){
     e.preventDefault();
     const employee = state.employees.find(x=>x.id===empSelect.value);
     const gross = parseFloat(val("p_gross"));
-    const periodEnd = val("p_end") || new Date().toISOString().slice(0,10);
+    const periodEndRaw = val("p_end");
+    const periodEnd = isSaneDateStr(periodEndRaw) ? periodEndRaw : new Date().toISOString().slice(0,10);
+    const periodStartRaw = val("p_start");
+    const periodStart = isSaneDateStr(periodStartRaw) ? periodStartRaw : "";
     if(!employee || !gross) return;
-    state.payRuns.push({id:uid(), employeeId:employee.id, employeeName:employee.name, periodStart:val("p_start"), periodEnd, hours:val("p_hours")||null, grossPay:gross});
-    state.finance.transactions.push({id:uid(), type:"expense", category:"Payroll", amount:gross, date:periodEnd, notes:`Pay run: ${employee.name} (${val("p_start")||"—"} to ${periodEnd})`});
+    if((periodStartRaw && !isSaneDateStr(periodStartRaw)) || (periodEndRaw && !isSaneDateStr(periodEndRaw))){
+      flashSaved("That pay period date doesn't look right — please re-pick it.");
+      return;
+    }
+    state.payRuns.push({id:uid(), employeeId:employee.id, employeeName:employee.name, periodStart, periodEnd, hours:val("p_hours")||null, grossPay:gross});
+    state.finance.transactions.push({id:uid(), type:"expense", category:"Payroll", amount:gross, date:periodEnd, notes:`Pay run: ${employee.name} (${periodStart||"—"} to ${periodEnd})`});
     logAudit("Payroll", `Logged pay run: ${employee.name} — ${money(gross)}, posted to Finance as an expense`);
     saveState(); renderPayroll(panel);
   };
