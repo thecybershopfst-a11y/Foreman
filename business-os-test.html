@@ -1409,7 +1409,7 @@ function renderPromptExchange(container, prompt, onSaveResponse, opts){
       ${hasLocalAI ? `
       <div style="border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:16px;background:var(--panel-alt,#F7F5F1);">
         <div style="font-weight:700;font-size:.82rem;margin-bottom:4px;">Generate automatically (on-device AI)</div>
-        <p class="sub" style="margin:0 0 10px;font-size:.78rem;">Runs a small, free AI model right in this browser tab — no account, no API key, no cost. First time, it downloads once (a few hundred MB) and is cached after that. Writing is plainer than Claude's — review before saving either way.</p>
+        <p class="sub" style="margin:0 0 10px;font-size:.78rem;">Runs a small, free AI model right in this browser tab — no account, no API key, no cost. First time, it downloads once (a few hundred MB) and is cached after that. It's CPU work with nowhere to offload it, so the tab can feel slow or briefly unresponsive while it thinks — that's normal, not stuck. Writing is plainer than Claude's — review before saving either way.</p>
         <button type="button" class="btn primary small local-ai-btn">Generate automatically</button>
         <span class="local-ai-status" style="margin-left:10px;font-size:.8rem;color:var(--text-dim);"></span>
       </div>
@@ -2722,7 +2722,7 @@ function renderBackendSync(panel){
     <div id="lockSetupArea"></div>
 
     <h3 style="font-size:.9rem;margin-bottom:10px;">On-device AI (optional, free)</h3>
-    <p class="sub" style="margin-bottom:12px;">Lets Marketing, Supervisor, and Documents auto-draft content using a small AI model that runs entirely in this browser tab — no account, no API key, no cost, ever. It downloads once (a few hundred MB) and is cached after that. It's a much smaller model than Claude, so writing is plainer; the "paste into your own Claude account" option is still there everywhere for sharper results.</p>
+    <p class="sub" style="margin-bottom:12px;">Lets Marketing, Supervisor, and Documents auto-draft content using a small AI model that runs entirely in this browser tab — no account, no API key, no cost, ever. It downloads once (a few hundred MB) and is cached after that. It's a much smaller model than Claude, so writing is plainer, and since it runs on your device's own processor with nowhere to offload the work, the tab can feel slow or briefly unresponsive while it's generating — that's expected, not broken. The "paste into your own Claude account" option is still there everywhere for sharper, instant results.</p>
     <div id="localAiStatusBox" style="margin-bottom:24px;"></div>
 
     <h3 style="font-size:.9rem;margin-bottom:10px;">Export & import your data</h3>
@@ -3077,114 +3077,64 @@ function render(){
      will be plainer — the manual "paste into your own Claude account"
      option next to it still exists for sharper results. -->
 <script type="module">
-  // The actual model loading + text generation runs in a Web Worker, off
-  // the main thread — a small CPU/WASM model otherwise freezes the whole
-  // tab (clicks, saves, everything) for the entire time it's "thinking".
-  // The worker's source is inlined as a string and turned into a Blob URL
-  // so this stays one self-contained HTML file with no separate .js file.
+  // Runs a small open-source AI model entirely in this browser tab (via
+  // Hugging Face Transformers.js) — no account, no API key, no server,
+  // no cost to you or to us. First use downloads the model once (a few
+  // hundred MB); the browser caches it after that.
+  //
+  // Honest limitation: this is CPU/WASM work happening on your device, with
+  // no server to offload it to. On typical laptops it finishes in well
+  // under a minute; on slower or older devices, or ones without a
+  // dedicated graphics processor, it can take longer and the tab may feel
+  // sluggish while it's thinking. That's normal — it isn't stuck. The
+  // "paste into your own Claude account" option next to every Generate
+  // button works instantly and needs no download, any time you'd rather
+  // not wait.
   const LOCAL_MODEL_ID = "onnx-community/Qwen2.5-0.5B-Instruct";
+  const state$ = { status: "idle", error: null, pipe: null }; // idle | loading | ready | error
 
-  const workerSrc = `
-    let pipe = null;
-    self.onmessage = async (e)=>{
-      const { cmd, id, prompt, maxNewTokens } = e.data;
-      if(cmd === "load"){
-        try{
-          const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
-          pipe = await pipeline("text-generation", "${LOCAL_MODEL_ID}", {
-            dtype: "q4",
-            progress_callback: (p)=>{ self.postMessage({ type:"progress", progress:p }); }
-          });
-          self.postMessage({ type:"loaded" });
-        }catch(err){
-          self.postMessage({ type:"error", id, message: (err && err.message) ? err.message : String(err) });
-        }
-      }else if(cmd === "generate"){
-        try{
-          if(!pipe) throw new Error("Model not loaded yet.");
-          const messages = [{ role:"user", content: prompt }];
-          const out = await pipe(messages, { max_new_tokens: maxNewTokens || 300, do_sample: true, temperature: 0.7 });
-          const gen = out && out[0] && out[0].generated_text;
-          let text;
-          if(Array.isArray(gen)){
-            const last = gen[gen.length - 1];
-            text = (last && typeof last.content === "string") ? last.content.trim() : String(gen).trim();
-          }else{
-            text = String(gen || "").trim();
-          }
-          self.postMessage({ type:"result", id, text });
-        }catch(err){
-          self.postMessage({ type:"error", id, message: (err && err.message) ? err.message : String(err) });
-        }
-      }
-    };
-  `;
-
-  let worker = null;
-  let status = "idle"; // idle | loading | ready | error
-  let lastError = null;
-  let loadResolvers = [];
-  let genResolvers = {};
-  let genCounter = 0;
-
-  function getWorker(){
-    if(worker) return worker;
-    const blob = new Blob([workerSrc], { type: "text/javascript" });
-    worker = new Worker(URL.createObjectURL(blob), { type: "module" });
-    worker.onmessage = (e)=>{
-      const msg = e.data;
-      if(msg.type === "progress"){
-        loadResolvers.forEach(r=>{ if(r.onProgress) r.onProgress(msg.progress); });
-      }else if(msg.type === "loaded"){
-        status = "ready";
-        loadResolvers.forEach(r=>r.resolve(true));
-        loadResolvers = [];
-      }else if(msg.type === "result"){
-        const r = genResolvers[msg.id];
-        if(r){ r.resolve(msg.text); delete genResolvers[msg.id]; }
-      }else if(msg.type === "error"){
-        if(status === "loading"){
-          status = "error";
-          lastError = msg.message;
-          loadResolvers.forEach(r=>r.resolve(false));
-          loadResolvers = [];
-        }
-        const r = genResolvers[msg.id];
-        if(r){ r.reject(new Error(msg.message)); delete genResolvers[msg.id]; }
-      }
-    };
-    return worker;
+  async function loadLocalAI(onProgress){
+    if(state$.status === "ready") return true;
+    if(state$.status === "loading") return false;
+    state$.status = "loading";
+    state$.error = null;
+    try{
+      const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
+      state$.pipe = await pipeline("text-generation", LOCAL_MODEL_ID, {
+        dtype: "q4",
+        progress_callback: (p)=>{ if(onProgress) onProgress(p); }
+      });
+      state$.status = "ready";
+      return true;
+    }catch(e){
+      state$.status = "error";
+      state$.error = (e && e.message) ? e.message : String(e);
+      return false;
+    }
   }
 
-  function loadLocalAI(onProgress){
-    if(status === "ready") return Promise.resolve(true);
-    const w = getWorker();
-    return new Promise((resolve)=>{
-      loadResolvers.push({ resolve, onProgress });
-      if(status !== "loading"){
-        status = "loading";
-        lastError = null;
-        w.postMessage({ cmd: "load" });
-      }
+  async function generateLocalAI(promptText, maxNewTokens){
+    if(state$.status !== "ready" || !state$.pipe) throw new Error("On-device AI isn't loaded yet.");
+    const messages = [{ role: "user", content: promptText }];
+    // Kept short on purpose: this runs on the CPU with no way to offload
+    // it, so a shorter cap keeps the wait reasonable on slower devices.
+    const out = await state$.pipe(messages, {
+      max_new_tokens: maxNewTokens || 150,
+      do_sample: true,
+      temperature: 0.7
     });
+    const gen = out && out[0] && out[0].generated_text;
+    if(Array.isArray(gen)){
+      const last = gen[gen.length - 1];
+      return (last && typeof last.content === "string") ? last.content.trim() : String(gen).trim();
+    }
+    return String(gen || "").trim();
   }
 
-  function generateLocalAI(promptText, maxNewTokens){
-    if(status !== "ready") return Promise.reject(new Error("On-device AI isn't loaded yet."));
-    const w = getWorker();
-    const id = ++genCounter;
-    return new Promise((resolve, reject)=>{
-      genResolvers[id] = { resolve, reject };
-      w.postMessage({ cmd: "generate", id, prompt: promptText, maxNewTokens });
-    });
-  }
-
-  // Exposed to the main (classic) script as a plain global object. The page
-  // stays fully usable — click around, save data, switch tabs — while a
-  // generation is in progress in the background.
+  // Exposed to the main (classic) script as a plain global object.
   window.__localAI = {
-    get status(){ return status; },
-    get error(){ return lastError; },
+    get status(){ return state$.status; },
+    get error(){ return state$.error; },
     load: loadLocalAI,
     generate: generateLocalAI
   };
