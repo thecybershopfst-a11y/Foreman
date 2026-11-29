@@ -25,6 +25,8 @@
   }
   *{box-sizing:border-box;}
   body{margin:0;background:var(--canvas);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;}
+  #lockOverlay{position:fixed;inset:0;background:var(--side-bg);display:none;align-items:center;justify-content:center;z-index:9999;padding:20px;}
+  .lock-card{background:var(--panel);border-radius:12px;padding:32px 30px;max-width:340px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.35);}
   .appshell{display:grid;grid-template-columns:236px 1fr;min-height:100vh;}
   @media (max-width:820px){.appshell{grid-template-columns:1fr;}}
 
@@ -199,6 +201,7 @@ Once something is connected, you can act on it for real — check a real balance
 - Never take an Execute-level action without the owner's explicit go-ahead in that conversation.
 - If the owner asks for something outside what a connected account or the dashboard actually supports, say plainly what's not possible yet rather than working around it.
 </textarea>
+<div id="lockOverlay"></div>
 <div class="appshell">
   <aside class="sidebar">
     <div class="brandmark">
@@ -275,7 +278,8 @@ function defaultState(){
     automations:{},
     auditLog:[],
     supervisorLog:[],
-    lastAutoBackup:""
+    lastAutoBackup:"",
+    appLock:{enabled:false, salt:"", hash:"", hint:""}
   };
 }
 function logAudit(action, detail){
@@ -346,6 +350,67 @@ function flashSaved(msg){
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
 function money(n){ n = Number(n)||0; return (n<0?"-$":"$")+Math.abs(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function escapeHtml(s){ return (s||"").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+/* ========================= APP LOCK =========================
+   An optional on-screen password, set by the owner, that gates the app's
+   UI before it renders. This is a screen lock against casual access (a
+   shared or unattended computer) — it does NOT encrypt the data itself.
+   The business data still sits in this browser's own localStorage as
+   plain JSON, same as always; anyone opening the browser's developer
+   tools could still read it directly. Only the hash + a random salt is
+   stored, never the password itself, and nothing here ever leaves the
+   browser — there's no server to check a password against.
+*/
+async function sha256Hex(str){
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,"0")).join("");
+}
+function randomHex(bytes){
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr).map(b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function hashAppPassword(pw, salt){ return sha256Hex(salt + ":" + pw); }
+const LOCK_SESSION_KEY = "foreman_unlocked_session";
+function isUnlockedThisSession(){
+  try{ return sessionStorage.getItem(LOCK_SESSION_KEY) === "1"; }
+  catch(e){ return true; } // can't use sessionStorage — fail open rather than lock the owner out
+}
+function markUnlockedThisSession(){
+  try{ sessionStorage.setItem(LOCK_SESSION_KEY, "1"); }catch(e){}
+}
+function showLockScreen(onUnlock){
+  const overlay = document.getElementById("lockOverlay");
+  overlay.style.display = "flex";
+  overlay.innerHTML = `
+    <div class="lock-card">
+      <div class="wordmark" style="color:var(--ink);margin-bottom:16px;">Foreman<small>Business OS</small></div>
+      <h2 style="margin:0 0 6px;font-family:var(--serif);">Locked</h2>
+      <p style="color:var(--text-dim);font-size:.85rem;margin:0 0 16px;">${state.appLock.hint ? "Hint: " + escapeHtml(state.appLock.hint) : "Enter your password to continue."}</p>
+      <input type="password" id="lockInput" placeholder="Password" style="margin-bottom:10px;">
+      <div id="lockError" style="color:var(--error);font-size:.8rem;margin-bottom:10px;min-height:1.1em;"></div>
+      <button class="btn primary" id="lockSubmit" style="width:100%;">Unlock</button>
+    </div>
+  `;
+  const input = document.getElementById("lockInput");
+  const err = document.getElementById("lockError");
+  input.focus();
+  async function tryUnlock(){
+    const candidate = await hashAppPassword(input.value, state.appLock.salt);
+    if(candidate === state.appLock.hash){
+      markUnlockedThisSession();
+      overlay.style.display = "none";
+      overlay.innerHTML = "";
+      onUnlock();
+    }else{
+      err.textContent = "That password didn't match. Try again.";
+      input.value = "";
+      input.focus();
+    }
+  }
+  document.getElementById("lockSubmit").onclick = tryUnlock;
+  input.addEventListener("keydown", (e)=>{ if(e.key==="Enter") tryUnlock(); });
+}
 
 function toCSV(headers, rows){
   const esc = (v)=>{
@@ -2575,12 +2640,13 @@ function renderAuditLog(panel){
 }
 
 /* ========================= BACKEND SYNC ========================= */
-// Optional. This app works fully without it, saved to your Claude account.
-// This tab exists for when you run the real Foreman backend (a separate
-// Python server) so the same business data is reachable from more than
-// one browser/device. Nothing here works unless that server is actually
-// running and reachable at the URL you give it — real fetch calls, real
-// failure messages, no pretending a connection exists when it doesn't.
+// Optional. This app works fully without it — nothing here is saved to
+// any Claude account or any Anthropic service. This tab exists for when
+// you run the real Foreman backend (a separate Python server) so the
+// same business data is reachable from more than one browser/device.
+// Nothing here works unless that server is actually running and
+// reachable at the URL you give it — real fetch calls, real failure
+// messages, no pretending a connection exists when it doesn't.
 function renderBackendSync(panel){
   const cfg = state.backendConfig;
   const lastAuto = state.lastAutoBackup ? new Date(state.lastAutoBackup).toLocaleString() : null;
@@ -2593,6 +2659,21 @@ function renderBackendSync(panel){
       <p class="sub" style="margin:0;">Once a day, the first save downloads a real backup file to your device on its own — the same format as the button below. This protects against clearing browser data, not just forgetting to click Export.</p>
       <p class="sub" style="margin:8px 0 0;">${lastAuto ? "Last automatic backup: " + lastAuto : "No automatic backup yet — it fires on your first save once there's real data to protect."}</p>
     </div>
+
+    <h3 style="font-size:.9rem;margin-bottom:10px;">App Lock (optional)</h3>
+    <p class="sub" style="margin-bottom:12px;">Add a password screen that shows before this app opens — useful on a shared or unattended computer. This locks the screen, it doesn't encrypt the data: it's a deterrent against someone casually opening the file, not protection against someone digging through the browser's developer tools.</p>
+    ${state.appLock.enabled ? `
+      <div class="warn-box" style="background:var(--teal-dim);border-color:var(--teal);color:#163F35;">App Lock is <strong>on</strong>. You'll need your password to open this app on this browser (once per session).</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:24px;">
+        <button class="btn ghost small" id="lockChangeBtn">Change password</button>
+        <button class="btn danger small" id="lockRemoveBtn">Turn off App Lock</button>
+      </div>
+    ` : `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:24px;">
+        <button class="btn primary" id="lockSetupBtn">Set up a password</button>
+      </div>
+    `}
+    <div id="lockSetupArea"></div>
 
     <h3 style="font-size:.9rem;margin-bottom:10px;">Export & import your data</h3>
     <p class="sub" style="margin-bottom:12px;">Export downloads your entire business — every module — as one JSON file, any time you want a backup on demand. Import brings a previously exported (or auto-backed-up) file straight back in, on this device or any other copy of Foreman.</p>
@@ -2659,6 +2740,68 @@ function renderBackendSync(panel){
     };
     reader.readAsText(file);
   });
+
+  const lockArea = document.getElementById("lockSetupArea");
+  function closeLockForm(){ lockArea.innerHTML = ""; }
+  function showLockForm(mode){ // mode: "setup" or "change"
+    lockArea.innerHTML = `
+      <div style="border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:24px;max-width:380px;">
+        ${mode==="change" ? `<div class="field" style="margin-bottom:10px;"><label>Current password</label><input id="lk_current" type="password"></div>` : ""}
+        <div class="field" style="margin-bottom:10px;"><label>${mode==="change" ? "New password" : "Password"}</label><input id="lk_new" type="password"></div>
+        <div class="field" style="margin-bottom:10px;"><label>Confirm</label><input id="lk_confirm" type="password"></div>
+        <div class="field" style="margin-bottom:12px;"><label>Optional hint (shown on the lock screen — don't give away the password itself)</label><input id="lk_hint" value="${escapeHtml(state.appLock.hint)}"></div>
+        <div id="lk_error" style="color:var(--error);font-size:.82rem;margin-bottom:10px;min-height:1.1em;"></div>
+        <div style="display:flex;gap:10px;">
+          <button class="btn primary" id="lk_save">${mode==="change" ? "Update password" : "Turn on App Lock"}</button>
+          <button class="btn ghost small" id="lk_cancel">Cancel</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("lk_cancel").onclick = closeLockForm;
+    document.getElementById("lk_save").onclick = async ()=>{
+      const errEl = document.getElementById("lk_error");
+      if(mode==="change"){
+        const currentCandidate = await hashAppPassword(val("lk_current"), state.appLock.salt);
+        if(currentCandidate !== state.appLock.hash){
+          errEl.textContent = "Current password didn't match.";
+          return;
+        }
+      }
+      const pw = val("lk_new");
+      if(pw.length < 4){ errEl.textContent = "Use at least 4 characters."; return; }
+      if(pw !== val("lk_confirm")){ errEl.textContent = "Passwords don't match."; return; }
+      const salt = randomHex(16);
+      state.appLock = {enabled:true, salt, hash: await hashAppPassword(pw, salt), hint: val("lk_hint")};
+      logAudit("App Lock", mode==="change" ? "Changed the App Lock password" : "Turned on App Lock");
+      markUnlockedThisSession();
+      await saveState();
+      render();
+    };
+  }
+  const setupBtn = document.getElementById("lockSetupBtn");
+  if(setupBtn) setupBtn.onclick = ()=>showLockForm("setup");
+  const changeBtn = document.getElementById("lockChangeBtn");
+  if(changeBtn) changeBtn.onclick = ()=>showLockForm("change");
+  const removeBtn = document.getElementById("lockRemoveBtn");
+  if(removeBtn) removeBtn.onclick = ()=>{
+    lockArea.innerHTML = `
+      <div class="warn-box" style="max-width:380px;">
+        <strong>Turn off App Lock?</strong> Anyone who opens this file will see the business data directly, with no password screen.
+        <div style="display:flex;gap:10px;margin-top:12px;">
+          <button class="btn danger small" id="lockRemoveConfirm">Yes, turn it off</button>
+          <button class="btn ghost small" id="lockRemoveCancel">Cancel</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("lockRemoveCancel").onclick = closeLockForm;
+    document.getElementById("lockRemoveConfirm").onclick = async ()=>{
+      state.appLock = {enabled:false, salt:"", hash:"", hint:""};
+      logAudit("App Lock", "Turned off App Lock");
+      await saveState();
+      render();
+    };
+  };
+
   function saveCfg(){
     cfg.url = val("bk_url"); cfg.businessId = val("bk_bizid"); cfg.apiKey = val("bk_key");
     saveState();
@@ -2827,7 +2970,12 @@ function render(){
   await loadAll();
   ensureAutomationDefaults();
   runAutomations();
-  render();
+  function proceed(){ render(); }
+  if(state.appLock && state.appLock.enabled && !isUnlockedThisSession()){
+    showLockScreen(proceed);
+  }else{
+    proceed();
+  }
 })();
 </script>
 </body>
