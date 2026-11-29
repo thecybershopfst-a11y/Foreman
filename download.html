@@ -30,16 +30,29 @@ p{color:var(--text-dim-paper); font-size:.95rem; margin-bottom:26px;}
 .status{margin-top:16px; font-size:.85rem; color:var(--text-dim-paper); min-height:1.2em;}
 .status.ok{color:var(--teal);}
 .status.err{color:#B23B27;}
-.note{margin-top:28px; padding-top:20px; border-top:1px solid var(--paper-line); font-size:.8rem; color:var(--text-dim-paper);}
+.note{margin-top:28px; padding-top:20px; border-top:1px solid var(--paper-line); font-size:.8rem; color:var(--text-dim-paper); text-align:left;}
+.steps{text-align:left; margin:0 0 26px; padding-left:20px; color:var(--ink); font-size:.92rem;}
+.steps li{margin-bottom:10px;}
+.steps strong{color:var(--brass-deep);}
+.emailnote{background:var(--brass-dim); border:1px solid var(--paper-line); border-radius:8px; padding:12px 16px; font-size:.82rem; color:var(--ink); margin-top:18px; text-align:left;}
 </style>
 </head>
 <body>
 <div class="card">
   <h1>Your Foreman file</h1>
-  <p>Downloading <strong>business-os.html</strong> — save it somewhere permanent, then open it in any browser.</p>
+  <p>Downloading <strong>business-os.html</strong> now — here's how to get set up.</p>
   <button class="btn" id="dl">Download business-os.html</button>
   <div class="status" id="status"></div>
-  <div class="note">If the download doesn't start, use the button above — this page always fetches the current file directly from the source.</div>
+
+  <ol class="steps">
+    <li><strong>Save it somewhere permanent</strong> — your Desktop or a "Foreman" folder works well. Don't leave it in a temp or downloads-cleanup folder.</li>
+    <li><strong>Open the file</strong> by double-clicking it — it opens in your regular browser (Chrome, Edge, Safari, Firefox). No install, no account, no server.</li>
+    <li><strong>Keep that same file and browser</strong> going forward — your business data lives inside your browser's local storage on this one device, tied to this file.</li>
+    <li><strong>Let the daily backup happen</strong> — once a day, on your first save, Foreman writes a real <code>.json</code> backup to your Downloads folder automatically. Keep those backups; they're what let you restore everything if your browser data is ever cleared or you move to a new device.</li>
+  </ol>
+
+  <div class="emailnote">Bookmark this page before you close it. Lost the file later, or something not working? Just email <strong>roger@foreman-os.ca</strong> and I'll send you a fresh copy personally.</div>
+  <div class="note">If the download button above doesn't start anything, click it again — this page always fetches the current file directly from the source.</div>
 </div>
 <script>
 const SOURCE_URL = 'https://raw.githubusercontent.com/thecybershopfst-a11y/Foreman/main/business-os.html';
