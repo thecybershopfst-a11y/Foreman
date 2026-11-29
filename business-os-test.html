@@ -2783,12 +2783,23 @@ function renderBackendSync(panel){
   const changeBtn = document.getElementById("lockChangeBtn");
   if(changeBtn) changeBtn.onclick = ()=>showLockForm("change");
   const removeBtn = document.getElementById("lockRemoveBtn");
-  if(removeBtn) removeBtn.onclick = async ()=>{
-    if(!confirm("Turn off App Lock? Anyone who opens this file will see the business data directly, with no password screen.")) return;
-    state.appLock = {enabled:false, salt:"", hash:"", hint:""};
-    logAudit("App Lock", "Turned off App Lock");
-    await saveState();
-    render();
+  if(removeBtn) removeBtn.onclick = ()=>{
+    lockArea.innerHTML = `
+      <div class="warn-box" style="max-width:380px;">
+        <strong>Turn off App Lock?</strong> Anyone who opens this file will see the business data directly, with no password screen.
+        <div style="display:flex;gap:10px;margin-top:12px;">
+          <button class="btn danger small" id="lockRemoveConfirm">Yes, turn it off</button>
+          <button class="btn ghost small" id="lockRemoveCancel">Cancel</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("lockRemoveCancel").onclick = closeLockForm;
+    document.getElementById("lockRemoveConfirm").onclick = async ()=>{
+      state.appLock = {enabled:false, salt:"", hash:"", hint:""};
+      logAudit("App Lock", "Turned off App Lock");
+      await saveState();
+      render();
+    };
   };
 
   function saveCfg(){
