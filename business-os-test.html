@@ -3077,49 +3077,114 @@ function render(){
      will be plainer — the manual "paste into your own Claude account"
      option next to it still exists for sharper results. -->
 <script type="module">
+  // The actual model loading + text generation runs in a Web Worker, off
+  // the main thread — a small CPU/WASM model otherwise freezes the whole
+  // tab (clicks, saves, everything) for the entire time it's "thinking".
+  // The worker's source is inlined as a string and turned into a Blob URL
+  // so this stays one self-contained HTML file with no separate .js file.
   const LOCAL_MODEL_ID = "onnx-community/Qwen2.5-0.5B-Instruct";
-  const state$ = { status: "idle", error: null, pipe: null }; // idle | loading | ready | error
 
-  async function loadLocalAI(onProgress){
-    if(state$.status === "ready") return true;
-    if(state$.status === "loading") return false;
-    state$.status = "loading";
-    state$.error = null;
-    try{
-      const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
-      state$.pipe = await pipeline("text-generation", LOCAL_MODEL_ID, {
-        dtype: "q4",
-        progress_callback: (p)=>{ if(onProgress) onProgress(p); }
-      });
-      state$.status = "ready";
-      return true;
-    }catch(e){
-      state$.status = "error";
-      state$.error = (e && e.message) ? e.message : String(e);
-      return false;
-    }
+  const workerSrc = `
+    let pipe = null;
+    self.onmessage = async (e)=>{
+      const { cmd, id, prompt, maxNewTokens } = e.data;
+      if(cmd === "load"){
+        try{
+          const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
+          pipe = await pipeline("text-generation", "${LOCAL_MODEL_ID}", {
+            dtype: "q4",
+            progress_callback: (p)=>{ self.postMessage({ type:"progress", progress:p }); }
+          });
+          self.postMessage({ type:"loaded" });
+        }catch(err){
+          self.postMessage({ type:"error", id, message: (err && err.message) ? err.message : String(err) });
+        }
+      }else if(cmd === "generate"){
+        try{
+          if(!pipe) throw new Error("Model not loaded yet.");
+          const messages = [{ role:"user", content: prompt }];
+          const out = await pipe(messages, { max_new_tokens: maxNewTokens || 300, do_sample: true, temperature: 0.7 });
+          const gen = out && out[0] && out[0].generated_text;
+          let text;
+          if(Array.isArray(gen)){
+            const last = gen[gen.length - 1];
+            text = (last && typeof last.content === "string") ? last.content.trim() : String(gen).trim();
+          }else{
+            text = String(gen || "").trim();
+          }
+          self.postMessage({ type:"result", id, text });
+        }catch(err){
+          self.postMessage({ type:"error", id, message: (err && err.message) ? err.message : String(err) });
+        }
+      }
+    };
+  `;
+
+  let worker = null;
+  let status = "idle"; // idle | loading | ready | error
+  let lastError = null;
+  let loadResolvers = [];
+  let genResolvers = {};
+  let genCounter = 0;
+
+  function getWorker(){
+    if(worker) return worker;
+    const blob = new Blob([workerSrc], { type: "text/javascript" });
+    worker = new Worker(URL.createObjectURL(blob), { type: "module" });
+    worker.onmessage = (e)=>{
+      const msg = e.data;
+      if(msg.type === "progress"){
+        loadResolvers.forEach(r=>{ if(r.onProgress) r.onProgress(msg.progress); });
+      }else if(msg.type === "loaded"){
+        status = "ready";
+        loadResolvers.forEach(r=>r.resolve(true));
+        loadResolvers = [];
+      }else if(msg.type === "result"){
+        const r = genResolvers[msg.id];
+        if(r){ r.resolve(msg.text); delete genResolvers[msg.id]; }
+      }else if(msg.type === "error"){
+        if(status === "loading"){
+          status = "error";
+          lastError = msg.message;
+          loadResolvers.forEach(r=>r.resolve(false));
+          loadResolvers = [];
+        }
+        const r = genResolvers[msg.id];
+        if(r){ r.reject(new Error(msg.message)); delete genResolvers[msg.id]; }
+      }
+    };
+    return worker;
   }
 
-  async function generateLocalAI(promptText, maxNewTokens){
-    if(state$.status !== "ready" || !state$.pipe) throw new Error("On-device AI isn't loaded yet.");
-    const messages = [{ role: "user", content: promptText }];
-    const out = await state$.pipe(messages, {
-      max_new_tokens: maxNewTokens || 300,
-      do_sample: true,
-      temperature: 0.7
+  function loadLocalAI(onProgress){
+    if(status === "ready") return Promise.resolve(true);
+    const w = getWorker();
+    return new Promise((resolve)=>{
+      loadResolvers.push({ resolve, onProgress });
+      if(status !== "loading"){
+        status = "loading";
+        lastError = null;
+        w.postMessage({ cmd: "load" });
+      }
     });
-    const gen = out && out[0] && out[0].generated_text;
-    if(Array.isArray(gen)){
-      const last = gen[gen.length - 1];
-      return (last && typeof last.content === "string") ? last.content.trim() : String(gen).trim();
-    }
-    return String(gen || "").trim();
   }
 
-  // Exposed to the main (classic) script as a plain global object.
+  function generateLocalAI(promptText, maxNewTokens){
+    if(status !== "ready") return Promise.reject(new Error("On-device AI isn't loaded yet."));
+    const w = getWorker();
+    const id = ++genCounter;
+    return new Promise((resolve, reject)=>{
+      genResolvers[id] = { resolve, reject };
+      w.postMessage({ cmd: "generate", id, prompt: promptText, maxNewTokens });
+    });
+  }
+
+  // Exposed to the main (classic) script as a plain global object. The page
+  // stays fully usable — click around, save data, switch tabs — while a
+  // generation is in progress in the background.
   window.__localAI = {
-    get status(){ return state$.status; },
-    get error(){ return state$.error; },
+    get status(){ return status; },
+    get error(){ return lastError; },
     load: loadLocalAI,
     generate: generateLocalAI
   };

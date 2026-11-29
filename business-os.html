@@ -279,7 +279,8 @@ function defaultState(){
     auditLog:[],
     supervisorLog:[],
     lastAutoBackup:"",
-    appLock:{enabled:false, salt:"", hash:"", hint:""}
+    appLock:{enabled:false, salt:"", hash:"", hint:""},
+    localAi:{enabled:false}
   };
 }
 function logAudit(action, detail){
@@ -1402,14 +1403,23 @@ function renderTasks(panel){
 // itself; this is the one shared UI for that copy/paste exchange.
 function renderPromptExchange(container, prompt, onSaveResponse, opts){
   opts = opts || {};
+  const hasLocalAI = !!window.__localAI;
   container.innerHTML = `
     <div class="prompt-exchange">
-      <p class="hint" style="color:var(--text-dim);font-size:.85rem;margin-bottom:10px;">Copy this prompt into your own Claude account (claude.ai, the app, or Claude Code), then paste Claude's reply below.</p>
+      ${hasLocalAI ? `
+      <div style="border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:16px;background:var(--panel-alt,#F7F5F1);">
+        <div style="font-weight:700;font-size:.82rem;margin-bottom:4px;">Generate automatically (on-device AI)</div>
+        <p class="sub" style="margin:0 0 10px;font-size:.78rem;">Runs a small, free AI model right in this browser tab — no account, no API key, no cost. First time, it downloads once (a few hundred MB) and is cached after that. Writing is plainer than Claude's — review before saving either way.</p>
+        <button type="button" class="btn primary small local-ai-btn">Generate automatically</button>
+        <span class="local-ai-status" style="margin-left:10px;font-size:.8rem;color:var(--text-dim);"></span>
+      </div>
+      ` : ""}
+      <p class="hint" style="color:var(--text-dim);font-size:.85rem;margin-bottom:10px;">Or copy this prompt into your own Claude account (claude.ai, the app, or Claude Code) for sharper writing, then paste the reply below.</p>
       <textarea readonly class="prompt-box" style="width:100%;min-height:90px;font-family:inherit;font-size:.85rem;padding:10px;border:1px solid var(--line);border-radius:6px;background:#FAFAF8;margin-bottom:8px;">${escapeHtml(prompt)}</textarea>
       <button type="button" class="btn ghost small copy-prompt-btn">Copy prompt</button>
       <div class="copy-confirm" style="display:none;color:var(--teal, #1F6E5C);font-size:.8rem;margin-top:6px;">Copied.</div>
-      <label style="display:block;margin-top:16px;font-weight:600;font-size:.85rem;">Paste Claude's reply here</label>
-      <textarea class="response-box" placeholder="Paste the response you got from Claude..." style="width:100%;min-height:110px;font-family:inherit;font-size:.9rem;padding:10px;border:1px solid var(--line);border-radius:6px;margin:6px 0 10px;"></textarea>
+      <label style="display:block;margin-top:16px;font-weight:600;font-size:.85rem;">Response (auto-filled above, or paste Claude's reply here)</label>
+      <textarea class="response-box" placeholder="Paste the response you got from Claude, or use Generate automatically above..." style="width:100%;min-height:110px;font-family:inherit;font-size:.9rem;padding:10px;border:1px solid var(--line);border-radius:6px;margin:6px 0 10px;"></textarea>
       <button type="button" class="btn primary save-response-btn">${opts.saveLabel || "Save"}</button>
     </div>
   `;
@@ -1428,6 +1438,42 @@ function renderPromptExchange(container, prompt, onSaveResponse, opts){
     if(!resp) return;
     onSaveResponse(resp);
   };
+  if(hasLocalAI){
+    const btn = container.querySelector(".local-ai-btn");
+    const statusEl = container.querySelector(".local-ai-status");
+    btn.onclick = async ()=>{
+      btn.disabled = true;
+      try{
+        if(window.__localAI.status !== "ready"){
+          statusEl.textContent = "Downloading on-device model (first time only)...";
+          const ok = await window.__localAI.load((p)=>{
+            if(p && typeof p.progress === "number"){
+              statusEl.textContent = "Downloading on-device model... " + Math.round(p.progress) + "%";
+            }
+          });
+          if(!ok){
+            statusEl.textContent = "Couldn't load the on-device model (" + (window.__localAI.error || "unknown error") + "). Use the copy/paste option below instead.";
+            statusEl.style.color = "var(--error)";
+            btn.disabled = false;
+            return;
+          }
+          state.localAi.enabled = true;
+          saveState();
+        }
+        statusEl.style.color = "var(--text-dim)";
+        statusEl.textContent = "Generating on this device...";
+        const text = await window.__localAI.generate(prompt);
+        container.querySelector(".response-box").value = text;
+        statusEl.textContent = "Done — review below, then Save.";
+        btn.textContent = "Regenerate";
+      }catch(e){
+        statusEl.style.color = "var(--error)";
+        statusEl.textContent = "Generation failed (" + (e && e.message ? e.message : e) + "). Use the copy/paste option below instead.";
+      }finally{
+        btn.disabled = false;
+      }
+    };
+  }
 }
 
 function renderMarketing(panel){
@@ -2675,6 +2721,10 @@ function renderBackendSync(panel){
     `}
     <div id="lockSetupArea"></div>
 
+    <h3 style="font-size:.9rem;margin-bottom:10px;">On-device AI (optional, free)</h3>
+    <p class="sub" style="margin-bottom:12px;">Lets Marketing, Supervisor, and Documents auto-draft content using a small AI model that runs entirely in this browser tab — no account, no API key, no cost, ever. It downloads once (a few hundred MB) and is cached after that. It's a much smaller model than Claude, so writing is plainer; the "paste into your own Claude account" option is still there everywhere for sharper results.</p>
+    <div id="localAiStatusBox" style="margin-bottom:24px;"></div>
+
     <h3 style="font-size:.9rem;margin-bottom:10px;">Export & import your data</h3>
     <p class="sub" style="margin-bottom:12px;">Export downloads your entire business — every module — as one JSON file, any time you want a backup on demand. Import brings a previously exported (or auto-backed-up) file straight back in, on this device or any other copy of Foreman.</p>
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
@@ -2801,6 +2851,44 @@ function renderBackendSync(panel){
       render();
     };
   };
+
+  function renderLocalAiBox(){
+    const box = document.getElementById("localAiStatusBox");
+    if(!box) return;
+    if(!window.__localAI){
+      box.innerHTML = `<div class="warn-box">On-device AI isn't available in this copy of the file — the browser may be blocking the model loader, or you're viewing this offline before the page fully loaded. Reload the page and try again.</div>`;
+      return;
+    }
+    const st = window.__localAI.status;
+    if(st === "ready"){
+      box.innerHTML = `<div class="warn-box" style="background:var(--teal-dim);border-color:var(--teal);color:#163F35;">On-device AI is <strong>ready</strong> on this browser. Look for "Generate automatically" inside Marketing, Supervisor, and Documents.</div>`;
+    }else if(st === "loading"){
+      box.innerHTML = `<div class="sub">Downloading the on-device model now — this only happens once per browser...</div>`;
+      setTimeout(renderLocalAiBox, 800);
+    }else if(st === "error"){
+      box.innerHTML = `
+        <div class="warn-box" style="background:var(--error-dim);border-color:var(--error);color:#5C1F14;">Couldn't load on-device AI (${escapeHtml(window.__localAI.error||"unknown error")}).</div>
+        <button class="btn ghost small" id="localAiRetryBtn" style="margin-top:8px;">Try again</button>
+      `;
+      const retryBtn = document.getElementById("localAiRetryBtn");
+      if(retryBtn) retryBtn.onclick = async ()=>{ await window.__localAI.load(); renderLocalAiBox(); };
+    }else{
+      box.innerHTML = `<button class="btn primary small" id="localAiEnableBtn">Enable on-device AI</button>`;
+      const enableBtn = document.getElementById("localAiEnableBtn");
+      if(enableBtn) enableBtn.onclick = async ()=>{
+        enableBtn.disabled = true;
+        box.innerHTML = `<div class="sub">Starting download...</div>`;
+        const ok = await window.__localAI.load(()=>renderLocalAiBox());
+        if(ok){
+          state.localAi.enabled = true;
+          logAudit("On-device AI", "Enabled on-device AI for Marketing/Supervisor/Documents");
+          saveState();
+        }
+        renderLocalAiBox();
+      };
+    }
+  }
+  renderLocalAiBox();
 
   function saveCfg(){
     cfg.url = val("bk_url"); cfg.businessId = val("bk_bizid"); cfg.apiKey = val("bk_key");
@@ -2977,6 +3065,142 @@ function render(){
     proceed();
   }
 })();
+</script>
+
+<!-- ========================= ON-DEVICE AI ========================= -->
+<!-- Optional, opt-in, free: runs a small open-source AI model entirely in
+     this browser tab (via Hugging Face Transformers.js) to auto-draft
+     Marketing posts, Supervisor answers, and Documents — no account, no
+     API key, no server, no per-use cost to you or to us. First use
+     downloads the model (a few hundred MB) once; the browser caches it
+     after that. It is a much smaller model than Claude, so the writing
+     will be plainer — the manual "paste into your own Claude account"
+     option next to it still exists for sharper results. -->
+<script type="module">
+  // The actual model loading + text generation runs in a Web Worker, off
+  // the main thread — a small CPU/WASM model otherwise freezes the whole
+  // tab (clicks, saves, everything) for the entire time it's "thinking".
+  // The worker's source is inlined as a string and turned into a Blob URL
+  // so this stays one self-contained HTML file with no separate .js file.
+  const LOCAL_MODEL_ID = "onnx-community/Qwen2.5-0.5B-Instruct";
+
+  const workerSrc = `
+    let pipe = null;
+    self.onmessage = async (e)=>{
+      const { cmd, id, prompt, maxNewTokens } = e.data;
+      if(cmd === "load"){
+        try{
+          const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
+          pipe = await pipeline("text-generation", "${LOCAL_MODEL_ID}", {
+            dtype: "q4",
+            progress_callback: (p)=>{ self.postMessage({ type:"progress", progress:p }); }
+          });
+          self.postMessage({ type:"loaded" });
+        }catch(err){
+          self.postMessage({ type:"error", id, message: (err && err.message) ? err.message : String(err) });
+        }
+      }else if(cmd === "generate"){
+        try{
+          if(!pipe) throw new Error("Model not loaded yet.");
+          const messages = [{ role:"user", content: prompt }];
+          const out = await pipe(messages, { max_new_tokens: maxNewTokens || 300, do_sample: true, temperature: 0.7 });
+          const gen = out && out[0] && out[0].generated_text;
+          let text;
+          if(Array.isArray(gen)){
+            const last = gen[gen.length - 1];
+            text = (last && typeof last.content === "string") ? last.content.trim() : String(gen).trim();
+          }else{
+            text = String(gen || "").trim();
+          }
+          self.postMessage({ type:"result", id, text });
+        }catch(err){
+          self.postMessage({ type:"error", id, message: (err && err.message) ? err.message : String(err) });
+        }
+      }
+    };
+  `;
+
+  let worker = null;
+  let status = "idle"; // idle | loading | ready | error
+  let lastError = null;
+  let loadResolvers = [];
+  let genResolvers = {};
+  let genCounter = 0;
+
+  function getWorker(){
+    if(worker) return worker;
+    const blob = new Blob([workerSrc], { type: "text/javascript" });
+    worker = new Worker(URL.createObjectURL(blob), { type: "module" });
+    worker.onmessage = (e)=>{
+      const msg = e.data;
+      if(msg.type === "progress"){
+        loadResolvers.forEach(r=>{ if(r.onProgress) r.onProgress(msg.progress); });
+      }else if(msg.type === "loaded"){
+        status = "ready";
+        loadResolvers.forEach(r=>r.resolve(true));
+        loadResolvers = [];
+      }else if(msg.type === "result"){
+        const r = genResolvers[msg.id];
+        if(r){ r.resolve(msg.text); delete genResolvers[msg.id]; }
+      }else if(msg.type === "error"){
+        if(status === "loading"){
+          status = "error";
+          lastError = msg.message;
+          loadResolvers.forEach(r=>r.resolve(false));
+          loadResolvers = [];
+        }
+        const r = genResolvers[msg.id];
+        if(r){ r.reject(new Error(msg.message)); delete genResolvers[msg.id]; }
+      }
+    };
+    return worker;
+  }
+
+  function loadLocalAI(onProgress){
+    if(status === "ready") return Promise.resolve(true);
+    const w = getWorker();
+    return new Promise((resolve)=>{
+      loadResolvers.push({ resolve, onProgress });
+      if(status !== "loading"){
+        status = "loading";
+        lastError = null;
+        w.postMessage({ cmd: "load" });
+      }
+    });
+  }
+
+  function generateLocalAI(promptText, maxNewTokens){
+    if(status !== "ready") return Promise.reject(new Error("On-device AI isn't loaded yet."));
+    const w = getWorker();
+    const id = ++genCounter;
+    return new Promise((resolve, reject)=>{
+      genResolvers[id] = { resolve, reject };
+      w.postMessage({ cmd: "generate", id, prompt: promptText, maxNewTokens });
+    });
+  }
+
+  // Exposed to the main (classic) script as a plain global object. The page
+  // stays fully usable — click around, save data, switch tabs — while a
+  // generation is in progress in the background.
+  window.__localAI = {
+    get status(){ return status; },
+    get error(){ return lastError; },
+    load: loadLocalAI,
+    generate: generateLocalAI
+  };
+
+  // If the customer previously enabled this, quietly warm it up on load
+  // (fast if the browser already cached the model files; does nothing
+  // visible if it hasn't — the Generate button still works either way).
+  try{
+    const raw = localStorage.getItem("business-os-core-v1");
+    if(raw){
+      const parsed = JSON.parse(raw);
+      if(parsed && parsed.localAi && parsed.localAi.enabled){
+        loadLocalAI();
+      }
+    }
+  }catch(e){ /* ignore — Generate button will load on demand instead */ }
 </script>
 </body>
 </html>
