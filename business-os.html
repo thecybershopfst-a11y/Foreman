@@ -1226,7 +1226,7 @@ function renderPipeline(panel){
         <select data-move="${d.id}">
           ${STAGES.concat("Lost").map(s=>`<option ${s===d.stage?"selected":""}>${s}</option>`).join("")}
         </select>
-        <button class="btn ghost small" data-delDeal="${d.id}" style="margin-top:6px;">Remove</button>
+        <button class="btn ghost small" data-deldeal="${d.id}" style="margin-top:6px;">Remove</button>
       </div>`).join("") : `<div style="color:var(--text-dim);font-size:.76rem;">No deals</div>`);
     board.appendChild(col);
   });
@@ -1245,14 +1245,14 @@ function renderPipeline(panel){
   const lost = state.pipeline.filter(d=>d.stage==="Lost");
   document.getElementById("lostList").innerHTML = lost.length ? `
     <h4 style="font-size:.76rem;color:var(--text-dim);text-transform:uppercase;">Lost (${lost.length})</h4>
-    <table><tbody>${lost.map(d=>`<tr><td>${escapeHtml(d.name)}</td><td style="text-align:right;color:var(--text-dim);">${money(d.value)}</td><td style="text-align:right;"><button class="btn ghost small" data-delDeal="${d.id}">Remove</button></td></tr>`).join("")}</tbody></table>
+    <table><tbody>${lost.map(d=>`<tr><td>${escapeHtml(d.name)}</td><td style="text-align:right;color:var(--text-dim);">${money(d.value)}</td><td style="text-align:right;"><button class="btn ghost small" data-deldeal="${d.id}">Remove</button></td></tr>`).join("")}</tbody></table>
   ` : "";
 
-  panel.querySelectorAll("[data-delDeal]").forEach(b=>{
+  panel.querySelectorAll("[data-deldeal]").forEach(b=>{
     b.onclick = ()=>{
       if(b.dataset.armed){
-        const d = state.pipeline.find(x=>x.id===b.dataset.delDeal);
-        state.pipeline = state.pipeline.filter(x=>x.id!==b.dataset.delDeal);
+        const d = state.pipeline.find(x=>x.id===b.dataset.deldeal);
+        state.pipeline = state.pipeline.filter(x=>x.id!==b.dataset.deldeal);
         if(d) logAudit("Pipeline", `Removed deal: ${d.name}`);
         saveState(); renderPipeline(panel);
       } else {
@@ -2698,8 +2698,8 @@ function renderAutomationQueueBanner(deptId){
       ${items.map(it=>`
         <div style="margin:8px 0;padding:8px;background:rgba(255,255,255,.5);border-radius:6px;">
           <div style="margin-bottom:6px;">${escapeHtml(it.text)}</div>
-          <button class="btn ghost small" data-automationApply="${it.id}" data-automationDept="${deptId}">Log to audit trail</button>
-          <button class="btn ghost small" data-automationDismiss="${it.id}" data-automationDept="${deptId}">Dismiss</button>
+          <button class="btn ghost small" data-automationapply="${it.id}" data-automationdept="${deptId}">Log to audit trail</button>
+          <button class="btn ghost small" data-automationdismiss="${it.id}" data-automationdept="${deptId}">Dismiss</button>
         </div>
       `).join("")}
     </div>
@@ -2707,9 +2707,9 @@ function renderAutomationQueueBanner(deptId){
   </div>`;
 }
 function wireAutomationQueueButtons(panel, deptId, rerender){
-  panel.querySelectorAll(`[data-automationApply][data-automationDept="${deptId}"]`).forEach(b=>{
+  panel.querySelectorAll(`[data-automationapply][data-automationdept="${deptId}"]`).forEach(b=>{
     b.onclick = async ()=>{
-      const id = b.dataset.automationApply;
+      const id = b.dataset.automationapply;
       const item = (state.automationQueue[deptId]||[]).find(x=>x.id===id);
       if(item) logAudit(DEPARTMENTS.find(d=>d.id===deptId)?.label || deptId, `Unattended automation note from ${botName(deptId)||"bot"}: ${item.text}`);
       state.automationQueue[deptId] = (state.automationQueue[deptId]||[]).filter(x=>x.id!==id);
@@ -2717,9 +2717,9 @@ function wireAutomationQueueButtons(panel, deptId, rerender){
       rerender();
     };
   });
-  panel.querySelectorAll(`[data-automationDismiss][data-automationDept="${deptId}"]`).forEach(b=>{
+  panel.querySelectorAll(`[data-automationdismiss][data-automationdept="${deptId}"]`).forEach(b=>{
     b.onclick = async ()=>{
-      const id = b.dataset.automationDismiss;
+      const id = b.dataset.automationdismiss;
       state.automationQueue[deptId] = (state.automationQueue[deptId]||[]).filter(x=>x.id!==id);
       await saveState();
       rerender();
