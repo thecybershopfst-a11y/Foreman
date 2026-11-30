@@ -1,0 +1,45 @@
+# Foreman OS — unattended standing-instruction check.
+#
+# IMPORTANT: this file only takes effect once it lives at
+# .github/workflows/foreman-automation.yml in your repo root — GitHub only
+# reads workflow files from that exact path. After copying the
+# automation-kit/ folder into your repo, move (or copy) this one file there:
+#
+#   mkdir -p .github/workflows
+#   cp automation-kit/.github-workflow/foreman-automation.yml .github/workflows/
+#
+# Before this runs, add two repository secrets (Settings → Secrets and
+# variables → Actions): FOREMAN_WORKER_URL and FOREMAN_SECRET — see
+# automation-worker/README.md for where those values come from.
+
+name: Foreman unattended automation
+
+on:
+  schedule:
+    # Every 6 hours. Edit the five fields (minute hour day month weekday) to
+    # change this — e.g. "0 9 * * *" for once a day at 9am UTC.
+    - cron: "0 */6 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  check-standing-instructions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install the free on-device model runtime
+        working-directory: automation-kit
+        run: npm install
+
+      - name: Run the standing-instruction check
+        working-directory: automation-kit
+        env:
+          FOREMAN_WORKER_URL: ${{ secrets.FOREMAN_WORKER_URL }}
+          FOREMAN_SECRET: ${{ secrets.FOREMAN_SECRET }}
+        run: node run-bots.mjs

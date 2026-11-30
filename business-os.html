@@ -285,7 +285,9 @@ function defaultState(){
     supervisorLog:[],
     lastAutoBackup:"",
     appLock:{enabled:false, salt:"", hash:"", hint:""},
-    localAi:{enabled:false}
+    localAi:{enabled:false},
+    automation:{enabled:false, workerUrl:"", secret:"", lastSyncAt:"", lastResultsAt:""},
+    automationQueue:{}
   };
 }
 function logAudit(action, detail){
@@ -848,6 +850,7 @@ function renderFinance(panel){
       <button class="btn ghost small" id="exportTx" ${tx.length? "" : "disabled"}>Export CSV</button>
     </div>
     ${instructionsBanner("finance")}
+    ${renderAutomationQueueBanner("finance")}
     <div class="grid cols-3" style="margin-bottom:20px;">
       <div class="card"><div class="k">Revenue</div><div class="v pos">${money(f.income)}</div></div>
       <div class="card"><div class="k">Expenses</div><div class="v neg">${money(f.expense)}</div></div>
@@ -952,6 +955,7 @@ function renderFinance(panel){
       saveState(); renderFinance(panel);
     };
   });
+  wireAutomationQueueButtons(panel, "finance", ()=>renderFinance(panel));
 }
 
 /* ========================= INVOICES ========================= */
@@ -1129,6 +1133,7 @@ function renderCrm(panel){
       <button class="btn ghost small" id="exportCust" ${list.length? "" : "disabled"}>Export CSV</button>
     </div>
     ${instructionsBanner("customers")}
+    ${renderAutomationQueueBanner("customers")}
     <form class="inline-form" id="custForm">
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Name</label><input id="c_name" required></div>
@@ -1184,6 +1189,7 @@ function renderCrm(panel){
       saveState(); renderCrm(panel);
     };
   });
+  wireAutomationQueueButtons(panel, "customers", ()=>renderCrm(panel));
 }
 
 /* ========================= PIPELINE ========================= */
@@ -1195,6 +1201,7 @@ function renderPipeline(panel){
       <button class="btn ghost small" id="exportPipe" ${state.pipeline.length? "" : "disabled"}>Export CSV</button>
     </div>
     ${instructionsBanner("sales")}
+    ${renderAutomationQueueBanner("sales")}
     <form class="inline-form" id="dealForm">
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Customer / deal name</label><input id="d_name" required></div>
@@ -1271,6 +1278,7 @@ function renderPipeline(panel){
     logAudit("Pipeline", `Added deal: ${name} (${stage})`);
     saveState(); renderPipeline(panel);
   };
+  wireAutomationQueueButtons(panel, "sales", ()=>renderPipeline(panel));
 }
 
 /* ========================= CATALOG ========================= */
@@ -1345,6 +1353,7 @@ function renderTasks(panel){
       <button class="btn ghost small" id="exportTasks" ${list.length? "" : "disabled"}>Export CSV</button>
     </div>
     ${instructionsBanner("operations")}
+    ${renderAutomationQueueBanner("operations")}
     <form class="inline-form" id="taskForm">
       <div class="row" style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Task</label><input id="t_title" required></div>
@@ -1428,6 +1437,7 @@ function renderTasks(panel){
       saveState(); renderTasks(panel);
     };
   });
+  wireAutomationQueueButtons(panel, "operations", ()=>renderTasks(panel));
 }
 
 /* ========================= MARKETING ========================= */
@@ -1517,6 +1527,7 @@ function renderMarketing(panel){
     <h2 class="title">Marketing${botTag("marketing")}</h2>
     <p class="sub">Build a prompt for a platform-specific post, using your Brand Setup for tone. Paste back what your own Claude account writes — nothing is posted anywhere automatically.</p>
     ${instructionsBanner("marketing")}
+    ${renderAutomationQueueBanner("marketing")}
     <form class="inline-form" id="contentForm">
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Platform</label>
@@ -1560,6 +1571,7 @@ function renderMarketing(panel){
   panel.querySelectorAll("[data-del]").forEach(b=>{
     b.onclick = ()=>{ state.content = state.content.filter(c=>c.id!==b.dataset.del); logAudit("Marketing", "Removed a content draft"); saveState(); renderMarketing(panel); };
   });
+  wireAutomationQueueButtons(panel, "marketing", ()=>renderMarketing(panel));
 }
 
 /* ========================= CONNECT LIVE SERVICES ========================= */
@@ -2596,6 +2608,124 @@ function instructionsBanner(deptId){
     <span style="font-size:.78rem;opacity:.8;">Set in Supervisor → Standing instructions. Applied every time this bot is asked something — not run automatically in the background.</span>
   </div>`;
 }
+/* ========================= UNATTENDED AUTOMATION (OPTIONAL) =========================
+   Everything above (standing instructions) only ever applies the moment you
+   actually ask a bot something — nothing runs while the tab is closed. This
+   section is the opt-in exception: if you connect your OWN free Cloudflare
+   Worker (see Supervisor → Unattended automation for the one-time setup),
+   a scheduled GitHub Action you also control checks each department's
+   standing instructions against your current data on a timer and leaves a
+   note for you to review — it never changes your data by itself. Nothing
+   here is shared with, or connected to, any other Foreman customer's copy;
+   it's your Worker, your GitHub repo, your schedule, entirely isolated. */
+function ensureAutomation(){
+  if(!state.automation) state.automation = {enabled:false, workerUrl:"", secret:"", lastSyncAt:"", lastResultsAt:""};
+  if(!state.automationQueue) state.automationQueue = {};
+  DEPARTMENTS.forEach(d=>{ if(!Array.isArray(state.automationQueue[d.id])) state.automationQueue[d.id] = []; });
+}
+function departmentsWithInstructions(){
+  ensureBots();
+  return DEPARTMENTS.filter(d=>activeInstructions(d.id).length);
+}
+function buildAutomationSyncPayload(){
+  const departments = {};
+  departmentsWithInstructions().forEach(d=>{
+    departments[d.id] = {
+      label: d.label,
+      botName: botName(d.id) || d.label,
+      supervisorName: botName("supervisor") || "the Supervisor",
+      instructions: activeInstructions(d.id).map(i=>i.text),
+      businessContext: buildBusinessContext()
+    };
+  });
+  return { generatedAt: new Date().toISOString(), departments };
+}
+async function automationFetch(path, method, body){
+  ensureAutomation();
+  const url = (state.automation.workerUrl||"").replace(/\/+$/,"") + path;
+  const res = await fetch(url, {
+    method,
+    headers: Object.assign({"X-Foreman-Secret": state.automation.secret||""}, body?{"content-type":"application/json"}:{}),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if(!res.ok) throw new Error("Worker responded " + res.status + " — check the Worker URL and secret.");
+  return res.json();
+}
+async function syncAutomationNow(){
+  ensureAutomation();
+  if(!state.automation.workerUrl || !state.automation.secret) throw new Error("Set your Worker URL and secret first.");
+  const payload = buildAutomationSyncPayload();
+  await automationFetch("/sync", "PUT", payload);
+  state.automation.lastSyncAt = new Date().toISOString();
+  logAudit("Unattended automation", `Synced ${Object.keys(payload.departments).length} department(s)' standing instructions to your automation Worker.`);
+  await saveState();
+}
+async function checkAutomationResults(){
+  ensureAutomation();
+  if(!state.automation.enabled || !state.automation.workerUrl || !state.automation.secret) return false;
+  try{
+    const results = await automationFetch("/results", "GET");
+    let added = false;
+    Object.keys(results.departments||{}).forEach(deptId=>{
+      const items = results.departments[deptId]||[];
+      items.forEach(item=>{
+        const already = (state.automationQueue[deptId]||[]).some(q=>q.id===item.id) ||
+          (state.automationQueue[deptId]||[]).some(q=>q.appliedId===item.id || q.dismissedId===item.id);
+        if(!already && item.text && !/^nothing to flag/i.test(item.text.trim())){
+          if(!Array.isArray(state.automationQueue[deptId])) state.automationQueue[deptId] = [];
+          state.automationQueue[deptId].unshift({id:item.id||uid(), text:item.text, generatedAt:item.generatedAt||new Date().toISOString()});
+          added = true;
+        }
+      });
+    });
+    if(added){
+      state.automation.lastResultsAt = new Date().toISOString();
+      await saveState();
+    }
+    return added;
+  }catch(e){
+    return false; // quiet — this runs on load; errors surface in the Supervisor panel when the user looks
+  }
+}
+function renderAutomationQueueBanner(deptId){
+  ensureAutomation();
+  const items = state.automationQueue[deptId]||[];
+  if(!items.length) return "";
+  const name = botName(deptId) || "This bot";
+  return `<div class="warn-box" style="background:var(--warn-dim,#FCF3DC);border-color:var(--warn,#B8860B);color:#4A3B0A;margin-bottom:16px;">
+    <strong>${escapeHtml(name)}'s unattended automation left ${items.length===1?"a note":items.length+" notes"} for you to review:</strong>
+    <div id="automationQueue_${deptId}">
+      ${items.map(it=>`
+        <div style="margin:8px 0;padding:8px;background:rgba(255,255,255,.5);border-radius:6px;">
+          <div style="margin-bottom:6px;">${escapeHtml(it.text)}</div>
+          <button class="btn ghost small" data-automationApply="${it.id}" data-automationDept="${deptId}">Log to audit trail</button>
+          <button class="btn ghost small" data-automationDismiss="${it.id}" data-automationDept="${deptId}">Dismiss</button>
+        </div>
+      `).join("")}
+    </div>
+    <span style="font-size:.78rem;opacity:.8;">Generated unattended from your standing instructions — nothing was changed in your data. Review each note, then log it or dismiss it.</span>
+  </div>`;
+}
+function wireAutomationQueueButtons(panel, deptId, rerender){
+  panel.querySelectorAll(`[data-automationApply][data-automationDept="${deptId}"]`).forEach(b=>{
+    b.onclick = async ()=>{
+      const id = b.dataset.automationApply;
+      const item = (state.automationQueue[deptId]||[]).find(x=>x.id===id);
+      if(item) logAudit(DEPARTMENTS.find(d=>d.id===deptId)?.label || deptId, `Unattended automation note from ${botName(deptId)||"bot"}: ${item.text}`);
+      state.automationQueue[deptId] = (state.automationQueue[deptId]||[]).filter(x=>x.id!==id);
+      await saveState();
+      rerender();
+    };
+  });
+  panel.querySelectorAll(`[data-automationDismiss][data-automationDept="${deptId}"]`).forEach(b=>{
+    b.onclick = async ()=>{
+      const id = b.dataset.automationDismiss;
+      state.automationQueue[deptId] = (state.automationQueue[deptId]||[]).filter(x=>x.id!==id);
+      await saveState();
+      rerender();
+    };
+  });
+}
 function botName(deptId){
   ensureBots();
   return (state.bots[deptId]||"").trim();
@@ -2694,6 +2824,7 @@ Give a direct, specific recommendation in under 150 words. This is advice for th
 let supervisorPrefill = null;
 function renderSupervisor(panel){
   ensureBots();
+  ensureAutomation();
   const supName = botName("supervisor") || "your Supervisor";
   const log = [...state.supervisorLog].sort((a,b)=>b.ts.localeCompare(a.ts));
   panel.innerHTML = `
@@ -2721,6 +2852,26 @@ function renderSupervisor(panel){
         </div>
       `).join("") || `<div class="empty">No standing instructions yet — anything you add above will show here and get folded into that bot's prompts automatically.</div>`}
     </div>
+
+    <h3 style="font-size:.9rem;margin:0 0 10px;">Unattended automation (optional)</h3>
+    <p class="sub" style="margin-bottom:12px;">Standing instructions above only apply the moment you ask. This turns them into a scheduled check instead: a free Worker and GitHub Action — deployed to <strong>your own</strong> free Cloudflare and GitHub accounts, never shared with any other Foreman copy — compares each department's standing instructions against your current data on a timer, and leaves a note above (in that department's own page) for you to review. It never changes your data on its own. One-time setup (about 10 minutes, no cost): see <code>automation-worker/README.md</code> in the Foreman repo for the exact steps.</p>
+    <form class="inline-form" id="automationForm">
+      <div class="row" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label>Your Worker URL</label><input id="auto_url" placeholder="https://foreman-automation.your-subdomain.workers.dev" value="${escapeHtml(state.automation.workerUrl||"")}"></div>
+        <div class="field"><label>Shared secret</label><input id="auto_secret" type="password" placeholder="the FOREMAN_SECRET you set" value="${escapeHtml(state.automation.secret||"")}"></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;font-weight:normal;margin-bottom:10px;"><input type="checkbox" id="auto_enabled" ${state.automation.enabled?"checked":""}> Enabled — check for new notes whenever this tab opens</label>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="btn primary" type="submit">Save connection</button>
+        <button class="btn ghost small" type="button" id="auto_syncNow">Sync standing instructions now</button>
+        <button class="btn ghost small" type="button" id="auto_checkNow">Check for new notes now</button>
+      </div>
+      <div id="auto_status" style="margin-top:8px;font-size:.85rem;opacity:.75;">
+        ${state.automation.lastSyncAt ? `Last synced: ${new Date(state.automation.lastSyncAt).toLocaleString()}.` : "Not synced yet."}
+        ${state.automation.lastResultsAt ? ` Last checked: ${new Date(state.automation.lastResultsAt).toLocaleString()}.` : ""}
+        ${departmentsWithInstructions().length ? "" : " Add a standing instruction above first — there's nothing for automation to check yet."}
+      </div>
+    </form>
 
     <h3 style="font-size:.9rem;margin:0 0 10px;">Ask a one-off question</h3>
     <form class="inline-form" id="supForm">
@@ -2771,6 +2922,54 @@ function renderSupervisor(panel){
       saveState(); renderSupervisor(panel);
     };
   });
+  document.getElementById("automationForm").onsubmit = async (e)=>{
+    e.preventDefault();
+    ensureAutomation();
+    state.automation.workerUrl = val("auto_url").trim();
+    state.automation.secret = val("auto_secret").trim();
+    state.automation.enabled = document.getElementById("auto_enabled").checked;
+    logAudit("Unattended automation", state.automation.enabled ? "Connected and enabled unattended automation" : "Saved automation connection (left disabled)");
+    await saveState();
+    flashSaved("Saved");
+    renderSupervisor(panel);
+  };
+  const autoSyncBtn = document.getElementById("auto_syncNow");
+  if(autoSyncBtn) autoSyncBtn.onclick = async ()=>{
+    ensureAutomation();
+    state.automation.workerUrl = val("auto_url").trim();
+    state.automation.secret = val("auto_secret").trim();
+    autoSyncBtn.disabled = true;
+    const original = autoSyncBtn.textContent;
+    autoSyncBtn.textContent = "Syncing…";
+    try{
+      await syncAutomationNow();
+      flashSaved("Synced");
+      renderSupervisor(panel);
+    }catch(err){
+      autoSyncBtn.disabled = false;
+      autoSyncBtn.textContent = original;
+      flashSaved(err.message || "Sync failed — check your Worker URL and secret.");
+    }
+  };
+  const autoCheckBtn = document.getElementById("auto_checkNow");
+  if(autoCheckBtn) autoCheckBtn.onclick = async ()=>{
+    ensureAutomation();
+    state.automation.workerUrl = val("auto_url").trim();
+    state.automation.secret = val("auto_secret").trim();
+    state.automation.enabled = true;
+    autoCheckBtn.disabled = true;
+    const original = autoCheckBtn.textContent;
+    autoCheckBtn.textContent = "Checking…";
+    try{
+      const found = await checkAutomationResults();
+      flashSaved(found ? "Found new notes — check each department's page." : "Checked — nothing new right now.");
+      renderSupervisor(panel);
+    }catch(err){
+      autoCheckBtn.disabled = false;
+      autoCheckBtn.textContent = original;
+      flashSaved(err.message || "Check failed — check your Worker URL and secret.");
+    }
+  };
   document.getElementById("supForm").onsubmit = (e)=>{
     e.preventDefault();
     const question = val("sup_question");
@@ -3192,8 +3391,18 @@ function render(){
 (async function init(){
   await loadAll();
   ensureAutomationDefaults();
+  ensureAutomation();
   runAutomations();
-  function proceed(){ render(); }
+  function proceed(){
+    render();
+    // Quiet, opt-in only: if unattended automation is connected and enabled,
+    // check once for new notes left since last time this tab was open. Never
+    // blocks rendering, never shows anything if it fails or finds nothing —
+    // the Supervisor panel is where any error becomes visible.
+    if(state.automation && state.automation.enabled && state.automation.workerUrl && state.automation.secret){
+      checkAutomationResults().then(found=>{ if(found && activeTab!=="supervisor") render(); }).catch(()=>{});
+    }
+  }
   if(state.appLock && state.appLock.enabled && !isUnlockedThisSession()){
     showLockScreen(proceed);
   }else{
