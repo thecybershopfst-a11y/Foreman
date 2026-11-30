@@ -12,6 +12,7 @@ Live demo: [foreman-os.ca](https://foreman-os.ca/) · Follow progress: [@foreman
 | `business-os.html` | **The actual product.** This is the file customers receive and open. |
 | `foreman-demo.html` | Live, pre-loaded demo of `business-os.html` — no purchase needed, nothing saved |
 | `download.html` | The page linked from the delivery email. Fetches `business-os.html` and forces a real file download (a plain link to `business-os.html` doesn't trigger a download in most browsers) |
+| `automation-kit/`, `automation-worker/` | Optional, opt-in unattended automation a customer can self-deploy to their own free Cloudflare + GitHub accounts (see `automation-worker/README.md`). Not required for the app to work. |
 
 ## How the app works
 
@@ -30,6 +31,6 @@ The Marketing, Documents, and Supervisor features work by generating a ready-to-
 
 Since `business-os.html` is the file customers actually download, any change to it goes live for new purchasers the moment you upload the new version — no build step, no redeploy. `download.html` always fetches whatever is currently on `main`, so it never needs to change when the app does.
 
-## Legacy files — not currently used
+## Legacy files — removed
 
-`main.py`, `render.yaml`, `requirements.txt`, `scheduled_automations.py`, and `.github/workflows/` are left over from an earlier version of Foreman that ran as a hosted Python backend on Render with a database. That approach was retired in favor of the single-file, no-backend design above. These files aren't referenced by anything customer-facing and can be safely deleted whenever you want the repo tidied up — just say the word.
+`main.py`, `render.yaml`, `requirements.txt`, `scheduled_automations.py`, and the old `.github/workflows/scheduled-automations.yml` were left over from an earlier version of Foreman that ran as a hosted Python backend on Render with a database. That approach was retired in favor of the single-file, no-backend design above, and these were deleted since nothing customer-facing referenced them. `.github/workflows/foreman-automation.yml` is unrelated and current — it's the optional unattended-automation workflow described above, not part of the old backend.
