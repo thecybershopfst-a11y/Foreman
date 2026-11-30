@@ -35,7 +35,10 @@ jobs:
 
       - name: Install the free on-device model runtime
         working-directory: automation-kit
-        run: npm install
+        # GitHub's runners have no GPU, but onnxruntime-node's installer
+        # sometimes still tries to fetch a CUDA build and 404s. Force the
+        # plain CPU build, which is all this ever needed.
+        run: npm install --onnxruntime-node-install-cuda=skip
 
       - name: Run the standing-instruction check
         working-directory: automation-kit
