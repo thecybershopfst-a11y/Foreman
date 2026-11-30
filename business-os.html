@@ -279,6 +279,7 @@ function defaultState(){
     backendConfig:{url:"", businessId:"", apiKey:"", lastSync:""},
     budgets:{},
     bots:{},
+    botInstructions:{},
     automations:{},
     auditLog:[],
     supervisorLog:[],
@@ -846,6 +847,7 @@ function renderFinance(panel){
       <div><h2 class="title" style="margin-bottom:2px;">Finance${botTag("finance")}</h2><p class="sub" style="margin:0;">Log actual income and expenses. Totals below are calculated directly from these entries.</p></div>
       <button class="btn ghost small" id="exportTx" ${tx.length? "" : "disabled"}>Export CSV</button>
     </div>
+    ${instructionsBanner("finance")}
     <div class="grid cols-3" style="margin-bottom:20px;">
       <div class="card"><div class="k">Revenue</div><div class="v pos">${money(f.income)}</div></div>
       <div class="card"><div class="k">Expenses</div><div class="v neg">${money(f.expense)}</div></div>
@@ -1126,6 +1128,7 @@ function renderCrm(panel){
       <div><h2 class="title" style="margin-bottom:2px;">Customers${botTag("customers")}</h2><p class="sub" style="margin:0;">A simple record for each contact — status, notes, and when to follow up.</p></div>
       <button class="btn ghost small" id="exportCust" ${list.length? "" : "disabled"}>Export CSV</button>
     </div>
+    ${instructionsBanner("customers")}
     <form class="inline-form" id="custForm">
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Name</label><input id="c_name" required></div>
@@ -1191,6 +1194,7 @@ function renderPipeline(panel){
       <div><h2 class="title" style="margin-bottom:2px;">Sales Pipeline${botTag("sales")}</h2><p class="sub" style="margin:0;">Move deals through stages as they progress. Lost deals stay visible in the summary below.</p></div>
       <button class="btn ghost small" id="exportPipe" ${state.pipeline.length? "" : "disabled"}>Export CSV</button>
     </div>
+    ${instructionsBanner("sales")}
     <form class="inline-form" id="dealForm">
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Customer / deal name</label><input id="d_name" required></div>
@@ -1340,6 +1344,7 @@ function renderTasks(panel){
       <div><h2 class="title" style="margin-bottom:2px;">Tasks${botTag("operations")}</h2><p class="sub" style="margin:0;">Whatever needs doing — one list, sorted by due date.</p></div>
       <button class="btn ghost small" id="exportTasks" ${list.length? "" : "disabled"}>Export CSV</button>
     </div>
+    ${instructionsBanner("operations")}
     <form class="inline-form" id="taskForm">
       <div class="row" style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Task</label><input id="t_title" required></div>
@@ -1511,6 +1516,7 @@ function renderMarketing(panel){
   panel.innerHTML = `
     <h2 class="title">Marketing${botTag("marketing")}</h2>
     <p class="sub">Build a prompt for a platform-specific post, using your Brand Setup for tone. Paste back what your own Claude account writes — nothing is posted anywhere automatically.</p>
+    ${instructionsBanner("marketing")}
     <form class="inline-form" id="contentForm">
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
         <div class="field"><label>Platform</label>
@@ -1543,7 +1549,7 @@ function renderMarketing(panel){
     const brandContext = state.business.name ? `The business is "${state.business.name}"${state.business.industry?`, a ${state.business.industry} business`:""}${state.business.location?` in ${state.business.location}`:""}. ` : "";
     const mBot = botName("marketing");
     const persona = mBot ? `You are ${mBot}, this business's marketing assistant. ` : "";
-    const prompt = `${persona}${brandContext}Write one ${platform} post about: ${topic}. Tone: ${tone}. Keep it appropriately short for the platform. Output only the post text, no preamble, no quotation marks around it.`;
+    const prompt = `${persona}${brandContext}Write one ${platform} post about: ${topic}. Tone: ${tone}. Keep it appropriately short for the platform. Output only the post text, no preamble, no quotation marks around it.${instructionsBlock("marketing")}`;
     renderPromptExchange(document.getElementById("genExchange"), prompt, (text)=>{
       state.content.push({id:uid(), platform, date:new Date().toISOString().slice(0,10), text: text.trim(), status:"Draft", topic, tone, bot: mBot||undefined});
       logAudit("Marketing", `${mBot?mBot+" drafted":"Drafted"} ${platform} post: ${topic}`);
@@ -2562,6 +2568,33 @@ function ensureBots(){
   if(!state.bots) state.bots = {};
   DEPARTMENTS.forEach(d=>{ if(!(d.id in state.bots)) state.bots[d.id] = ""; });
   if(!("supervisor" in state.bots)) state.bots.supervisor = "";
+  if(!state.botInstructions) state.botInstructions = {};
+  DEPARTMENTS.forEach(d=>{ if(!Array.isArray(state.botInstructions[d.id])) state.botInstructions[d.id] = []; });
+}
+// Standing instructions: direction the owner (or the Supervisor, when asked)
+// has given a department bot. These are not autonomous — nothing here runs on
+// its own — but every time that bot is actually asked something (via the
+// Supervisor, or Marketing's drafting), its active standing instructions are
+// folded into the prompt automatically, so you don't have to repeat yourself
+// and the direction is actually followed rather than just logged once.
+function activeInstructions(deptId){
+  ensureBots();
+  return (state.botInstructions[deptId]||[]);
+}
+function instructionsBlock(deptId){
+  const list = activeInstructions(deptId);
+  if(!list.length) return "";
+  return `\n\nSTANDING INSTRUCTIONS from the owner for this department (always follow these unless they directly conflict with the data above — then say so):\n${list.map(i=>`- ${i.text}`).join("\n")}`;
+}
+function instructionsBanner(deptId){
+  const list = activeInstructions(deptId);
+  if(!list.length) return "";
+  const name = botName(deptId);
+  return `<div class="warn-box" style="background:var(--teal-dim,#E3F1EC);border-color:var(--teal,#1F6E5C);color:#163F35;margin-bottom:16px;">
+    <strong>${name?escapeHtml(name):"This bot"} is currently following:</strong>
+    <ul style="margin:6px 0 0 18px;padding:0;">${list.map(i=>`<li>${escapeHtml(i.text)}</li>`).join("")}</ul>
+    <span style="font-size:.78rem;opacity:.8;">Set in Supervisor → Standing instructions. Applied every time this bot is asked something — not run automatically in the background.</span>
+  </div>`;
 }
 function botName(deptId){
   ensureBots();
@@ -2654,7 +2687,7 @@ BUSINESS DATA:
 ${buildBusinessContext()}
 
 QUESTION FROM ${deptBot.toUpperCase()} (${deptLabel}):
-${question}
+${question}${instructionsBlock(deptId)}
 
 Give a direct, specific recommendation in under 150 words. This is advice for the owner to act on — you are not taking any action yourself.`;
 }
@@ -2666,6 +2699,30 @@ function renderSupervisor(panel){
   panel.innerHTML = `
     <h2 class="title">Supervisor${botName("supervisor") ? " — "+escapeHtml(botName("supervisor")) : ""}</h2>
     <p class="sub">Real AI, answering from your actual stored data — not a script, and it never acts on its own. This is where a department "asks a question" and gets a grounded recommendation back.</p>
+
+    <h3 style="font-size:.9rem;margin:0 0 10px;">Standing instructions</h3>
+    <p class="sub" style="margin-bottom:12px;">Direction you give a department here stays in force: it's automatically included every time that bot is asked something (through the Supervisor, or Marketing's drafting) until you remove it. Nothing runs in the background — this only applies the next time you actually ask.</p>
+    <form class="inline-form" id="instrForm">
+      <div class="row" style="display:grid;grid-template-columns:1fr 2fr;gap:10px;">
+        <div class="field"><label>Department</label>
+          <select id="instr_dept">${DEPARTMENTS.map(d=>`<option value="${d.id}">${d.label}${botName(d.id)?` (${botName(d.id)})`:""}</option>`).join("")}</select>
+        </div>
+        <div class="field"><label>Instruction</label><input id="instr_text" required placeholder="e.g. Always flag deals over $500 for my review before discounting"></div>
+      </div>
+      <div><button class="btn primary" type="submit">Add standing instruction</button></div>
+    </form>
+    <div id="instrList" style="margin-bottom:26px;">
+      ${DEPARTMENTS.filter(d=>activeInstructions(d.id).length).map(d=>`
+        <div class="content-item">
+          <div class="meta"><span class="badge">${d.label}${botName(d.id)?` — ${escapeHtml(botName(d.id))}`:""}</span></div>
+          <ul style="margin:0 0 0 18px;padding:0;">
+            ${activeInstructions(d.id).map(i=>`<li style="margin-bottom:4px;">${escapeHtml(i.text)} <button class="btn ghost small" data-delinstr="${i.id}" data-instrdept="${d.id}" style="margin-left:6px;">Remove</button></li>`).join("")}
+          </ul>
+        </div>
+      `).join("") || `<div class="empty">No standing instructions yet — anything you add above will show here and get folded into that bot's prompts automatically.</div>`}
+    </div>
+
+    <h3 style="font-size:.9rem;margin:0 0 10px;">Ask a one-off question</h3>
     <form class="inline-form" id="supForm">
       <div class="row" style="display:grid;grid-template-columns:1fr 2fr;gap:10px;">
         <div class="field"><label>Which department is asking?</label>
@@ -2695,6 +2752,25 @@ function renderSupervisor(panel){
     document.getElementById("sup_question").value = supervisorPrefill.question;
     supervisorPrefill = null;
   }
+  document.getElementById("instrForm").onsubmit = (e)=>{
+    e.preventDefault();
+    const text = val("instr_text");
+    if(!text) return;
+    const dept = document.getElementById("instr_dept").value;
+    ensureBots();
+    state.botInstructions[dept].push({id:uid(), text, createdAt:new Date().toISOString()});
+    logAudit("Supervisor", `Standing instruction added for ${DEPARTMENTS.find(d=>d.id===dept).label}: ${text}`);
+    saveState(); renderSupervisor(panel);
+  };
+  panel.querySelectorAll("[data-delinstr]").forEach(b=>{
+    b.onclick = ()=>{
+      const dept = b.dataset.instrdept;
+      const i = state.botInstructions[dept].find(x=>x.id===b.dataset.delinstr);
+      state.botInstructions[dept] = state.botInstructions[dept].filter(x=>x.id!==b.dataset.delinstr);
+      if(i) logAudit("Supervisor", `Removed standing instruction for ${DEPARTMENTS.find(d=>d.id===dept).label}: ${i.text}`);
+      saveState(); renderSupervisor(panel);
+    };
+  });
   document.getElementById("supForm").onsubmit = (e)=>{
     e.preventDefault();
     const question = val("sup_question");
